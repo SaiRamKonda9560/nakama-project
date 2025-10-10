@@ -1396,6 +1396,9 @@ const matchLoop = function (ctx: any,logger: any,nk: any,dispatcher: any,tick: n
     }
 
     if (state.gameData.isGameStarted) {
+          if (Object.keys(state.presences).length === 0) {
+              ctx.matchTerminate();
+          }
           let gameData = Object.assign(new LudoGameData(), state.gameData);
           gameData.WordGameState = Object.assign(new WordGameState(), gameData.WordGameState);
             if ((state.delay as number) > 0) {
