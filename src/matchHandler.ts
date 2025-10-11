@@ -498,12 +498,13 @@ class LudoGameData {
           } else if (this.tickCount > this.futureData.tickEnd) {
             // time up
             this.players[this.futureData.whosTurn].turnOverCount++;
+              state.push(['UpdateMainPlayersData',this.players]);
 
             if (this.maxTurnOverCount > 0 &&this.players[this.futureData.whosTurn].turnOverCount > this.maxTurnOverCount)
             {
-                this.players[this.futureData.whosTurn].isLost = true;
-            }
+              this.players[this.futureData.whosTurn].isLost = true;
 
+            }
             if (this.isWaitingForDiceRoll) {
               isDiceSignal = true;
               diceSignal = new Signal('dice',this.WhosTurn,this.futureData.diceValue.toString());
@@ -1326,36 +1327,6 @@ const matchInit = function (ctx: any, logger: any, nk: any, params: any) {
     };
     return { state, tickRate: 1, label: JSON.stringify(params) };
 };
-const matchJoinAttempt = function (ctx: any, logger: any, nk: any, dispatcher: any, tick: number, state: any, presence: any, metadata: any) {
-  logger.info("matchJoinAttempt called for user:", presence.userId);
-  return { state, accept: true }; // Accept all joins for now
-};
-const matchJoin = function (ctx: any,logger: any,nk: any,dispatcher: any,tick: number,state: any,presences: any[]) {
-    presences.forEach(p => {
-        state.presences[p.sessionId] = p;
-    });
-    logger.info("matchJoin called, players now:", Object.keys(state.presences));
-    if (Object.keys(state.presences).length === state.gameData.players.length) {
-        const GameData = Object.assign(new LudoGameData(), state.gameData);
-        logger.info("🔔✅ All players connected 🎉");
-        Object.values(state.presences).forEach((p: any, idx: number) => {
-            if (state.gameData.players[idx]) 
-            {
-                state.gameData.players[idx].UserId = p.userId;
-            }
-            //applyCommend(["startGame",GameData],state,dispatcher,nk);
-            //applyCommend(["newFD",GameData.futureData],state,dispatcher,nk);
-            //if(GameData.gameMode==="wordo")applyCommend(["updateWords",GameData.WordGameState],state,dispatcher,nk);
-            
-        });
-        GameData.start(logger,nk);
-
-        state.gameData = GameData;
-
-    }
-
-return { state };
-};
 function applyCommend(commend: [string, any], state: any, dispatcher: any, nk: any) {
     const [commendName, obj] = commend;
     switch (commendName) {
@@ -1382,11 +1353,87 @@ if (commendName !== "addDelay" && commendName !== "setDelay") {
     );
 }
 }
-const matchLeave = function (ctx: any, logger: any, nk: any, dispatcher: any, tick: number, state: any, presences: any[]) {
-  presences.forEach(p => delete state.presences[p.sessionId]);
-  logger.info("matchLeave called, players now:", Object.keys(state.presences));
+const matchJoinAttempt = function (ctx: any, logger: any, nk: any, dispatcher: any, tick: number, state: any, presence: any, metadata: any) {
+  logger.info("matchJoinAttempt called for user:", presence.userId);
+
+  if (state.gameData.isGameStarted) {
+    const players = state.gameData.players;
+    const matchedPlayer = players.find((player: any) => player.UserId === presence.userId);
+    if (matchedPlayer) {
+      matchedPlayer.isOffline = false;
+      return { state, accept: true };
+    }
+    return { state, accept: false }; // reject new players after game started
+  } else {
+    return { state, accept: true }; // allow join before game starts
+  }
+};
+
+const matchJoin = function (ctx: any, logger: any, nk: any, dispatcher: any, tick: number, state: any, presences: any[]) {
+  // Store new presences
+  presences.forEach(p => {
+    state.presences[p.sessionId] = p;
+  });
+
+  logger.info("matchJoin called, players now:", Object.keys(state.presences));
+
+  if (state.gameData.isGameStarted) {
+    // Broadcast updated player info to joining players
+    presences.forEach(p => {
+      dispatcher.broadcast('startGame:' + JSON.stringify(state.gameData), p);
+    });
+  } 
+  else {
+    // Start game when all players are connected
+    if (Object.keys(state.presences).length === state.gameData.players.length ) {
+      const GameData = Object.assign(new LudoGameData(), state.gameData);
+      logger.info("🔔✅ All players connected 🎉");
+      Object.values(state.presences).forEach((p: any, idx: number) => {
+        if (state.gameData.players[idx]) 
+        {
+          state.gameData.players[idx].UserId = p.userId;
+        }
+      });
+      GameData.start(logger, nk);
+      state.gameData = GameData;
+    }
+  }
+
   return { state };
 };
+
+const matchLeave = function (
+  ctx: any,
+  logger: any,
+  nk: any,
+  dispatcher: any,
+  tick: number,
+  state: any,
+  presences: any[]
+) {
+  presences.forEach(p => {
+    // Find the player in gameData and mark as offline
+    const player = state.gameData.players.find((pl: any) => pl.UserId === p.userId || pl.id === p.userId);
+    if (player) {
+      player.isOffline = true;
+    }
+
+    // Remove from active presences
+    delete state.presences[p.sessionId];
+  });
+
+  logger.info("matchLeave called, players now:", Object.keys(state.presences));
+
+  // Broadcast updated player status to all remaining players
+  const remainingSessions = Object.keys(state.presences);
+  if (remainingSessions.length > 0) {
+      dispatcher.broadcast(['UpdateMainLudoGameData:', state.gameData], remainingSessions);
+  }
+
+
+  return { state };
+};
+
 const matchLoop = function (ctx: any,logger: any,nk: any,dispatcher: any,tick: number,state: any,messages: any[]) {
     const presences: nkruntime.Presence[] = [];
     for (const key in state.presences) {
@@ -1396,10 +1443,11 @@ const matchLoop = function (ctx: any,logger: any,nk: any,dispatcher: any,tick: n
     }
 
     if (state.gameData.isGameStarted) {
-          if (Object.keys(state.presences).length === 0) {
-              ctx.matchTerminate();
-          }
+
           let gameData = Object.assign(new LudoGameData(), state.gameData);
+          if (Object.keys(state.presences).length === 0 || state.tickCount>1800 || gameData.isGameComplected) {
+            ctx.matchTerminate();
+          }
           gameData.WordGameState = Object.assign(new WordGameState(), gameData.WordGameState);
             if ((state.delay as number) > 0) {
                 state.delay = (state.delay as number) - 1;
